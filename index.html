@@ -126,6 +126,7 @@ input[type=range],input[type=file]{width:100%;font:inherit;font-size:15px}
       <fieldset><legend>Song</legend>
         <p id="songName" style="margin:0 0 8px;overflow-wrap:anywhere">Now playing: Jingle Bells (built in)</p>
         <button type="button" id="pick">Use my own song</button>
+        <p style="margin:8px 0 0;color:var(--soft);font-size:15px">Choose it once and it stays on this device.</p>
         <input type="file" id="song" accept="audio/*" aria-label="Song file" hidden>
         <div id="own" hidden>
           <label class="lab" for="from" style="margin-top:10px">Start the song at (seconds)</label>
@@ -135,7 +136,7 @@ input[type=range],input[type=file]{width:100%;font:inherit;font-size:15px}
       </fieldset>
       <fieldset><label class="lab" for="pace">Seconds per pose: <output id="paceOut">3</output></label>
         <input type="range" id="pace" min="2" max="6" step="0.01" value="3"></fieldset>
-      <fieldset><legend>Pose cues, or lines from your song</legend><div id="cues"></div></fieldset>
+      <fieldset><legend>Pose cues, or lines from your song</legend><p style="margin:0 0 8px;color:var(--soft);font-size:15px">Paste 8 lines into the first box to fill them all.</p><div id="cues"></div></fieldset>
       </div>
       <fieldset><label class="lab" for="foot">Text on the strip</label>
         <input type="text" id="foot" maxlength="26" value="merry & bright"></fieldset>
@@ -187,6 +188,13 @@ for (let i = 0; i < N; i++) {
   const el = Object.assign(document.createElement('input'), { type:'text', id:'cue'+i, value:saved[i] ?? POSES[i], maxLength:40 });
   el.setAttribute('aria-label', 'Cue ' + (i+1));
   el.oninput = () => store.set('cues', cues());
+  el.onpaste = e => {
+    const lines = e.clipboardData.getData('text').split(/\r?\n/).map(t => t.trim()).filter(Boolean);
+    if (lines.length < 2) return;
+    e.preventDefault();
+    lines.slice(0, N-i).forEach((t,k) => $('cue'+(i+k)).value = t.slice(0,40));
+    store.set('cues', cues());
+  };
   $('cues').append(el);
 }
 const cues = () => [...$('cues').children].map(e => e.value.trim());
@@ -430,18 +438,47 @@ $('booth').className = look();
 $('foot').onchange = () => { store.set('foot', $('foot').value); if (shots.length === N) render() };
 const songLabel = () => { $('songName').textContent = 'Now playing: ' + (songBuf ? songTitle : 'Jingle Bells (built in)'); $('pick').textContent = songBuf ? 'Choose another song' : 'Use my own song' };
 $('pick').onclick = () => $('song').click();
+// the chosen song is kept in this browser only (IndexedDB), never uploaded
+const shelf = (mode, fn) => new Promise((ok, no) => {
+  const q = indexedDB.open('booth', 1);
+  q.onupgradeneeded = () => q.result.createObjectStore('song');
+  q.onerror = () => no(q.error);
+  q.onsuccess = () => { const t = q.result.transaction('song', mode), x = fn(t.objectStore('song'));
+    t.oncomplete = () => { q.result.close(); ok(x.result) }; t.onerror = t.onabort = () => no(t.error) };
+});
+async function useSong(name, bytes) {
+  ac ||= new AudioContext();
+  songBuf = await ac.decodeAudioData(bytes);
+  songTitle = name.replace(/(-[\d.]+s)?\.\w+$/, '').replace(/-/g, ' '); $('own').hidden = false; songLabel();
+}
+const setPace = v => { $('pace').value = v; $('pace').oninput() };
+$('from').onchange = () => store.set('from', +$('from').value || 0);
 $('song').onchange = async () => {
   const f = $('song').files[0]; if (!f) return;
   $('msg').textContent = ''; $('go').disabled = true;
-  try { ac ||= new AudioContext(); songBuf = await ac.decodeAudioData(await f.arrayBuffer()); songTitle = f.name; $('own').hidden = false }
-  catch { songBuf = null; $('own').hidden = true; $('song').value = ''; $('msg').textContent = 'That file could not be played. Try an MP3, M4A or WAV.' }
-  songLabel();
-  $('go').disabled = false;
+  try {
+    const bytes = await f.arrayBuffer(), copy = bytes.slice(0);
+    await useSong(f.name, bytes);
+    $('from').value = 0; store.set('from', 0);
+    const m = f.name.match(/(\d(?:\.\d+)?)s\b/); if (m) setPace(+m[1]);   // "name-2.23s.mp3" carries its own pace
+    try { await shelf('readwrite', o => o.put({ name:f.name, bytes:copy }, 'mine')); navigator.storage?.persist?.() }
+    catch { $('msg').textContent = 'The song works now, but this browser could not save it for next time.' }
+  } catch { $('msg').textContent = 'That file could not be played. Try an MP3, M4A or WAV.' }
+  $('song').value = ''; $('go').disabled = false;
 };
-$('unsong').onclick = () => { songBuf = null; $('from').value = 0; $('pace').value = 3; $('pace').oninput(); $('song').value = ''; $('own').hidden = true; songLabel() };
+$('unsong').onclick = () => {
+  songBuf = null; $('from').value = 0; store.set('from', 0); setPace(3); $('own').hidden = true; songLabel();
+  shelf('readwrite', o => o.delete('mine')).catch(() => {});
+};
+(async () => {
+  let kept; try { kept = await shelf('readonly', o => o.get('mine')) } catch {}
+  if (kept) { try { await useSong(kept.name, kept.bytes); $('from').value = store.get('from', 0); return } catch {} }
+  localSong();
+})();
 
 // On this computer only: my-song.js, when it sits beside this page, sets the song and its pace
-if (location.protocol === 'file:' || location.hostname === 'localhost') {
+function localSong() {
+  if (location.protocol !== 'file:' && location.hostname !== 'localhost') return;
   const el = document.createElement('script'); el.src = 'my-song.js';
   el.onload = async () => {
     const m = window.MY_SONG; if (!m) return;
