@@ -234,6 +234,8 @@ const camError = e => ({
 })[e.name] || 'The camera did not start. Try again.';
 
 /* ---------- sound ---------- */
+// iPhones mute web audio in silent mode unless the page says it is playing media
+const loud = () => { try { if (navigator.audioSession) navigator.audioSession.type = 'playback' } catch {} };
 // Jingle Bells chorus (1857, public domain): [midi note, beats], 8 phrases of 8 beats
 const TUNE = [[76,1],[76,1],[76,2],[76,1],[76,1],[76,2],  [76,1],[79,1],[72,1.5],[74,.5],[76,4],
   [77,1],[77,1],[77,1.5],[77,.5],[77,1],[76,1],[76,2],    [76,1],[74,1],[74,1],[76,1],[74,2],[79,2],
@@ -258,7 +260,10 @@ function hiss(out, t, dur, vol, freq) {
   s.connect(q).connect(g).connect(out); s.start(t, Math.random()*.5, dur+.05);
 }
 function play(t0, pace, total) {                // t0 = count-in start
-  const out = ac.createGain(); out.gain.value = .8; out.connect(ac.destination);
+  const out = ac.createGain(); out.level = songBuf ? .9 : 2.4; out.gain.value = out.level;
+  const limit = ac.createDynamicsCompressor(); limit.threshold.value = -10; limit.ratio.value = 12; limit.attack.value = .002;
+  const trim = ac.createGain(); trim.gain.value = .8;
+  out.connect(limit).connect(trim).connect(ac.destination);   // the built-in tune is boosted for phone speakers
   if (songBuf) {
     const s = ac.createBufferSource(); s.buffer = songBuf; s.connect(out);
     s.start(t0, Math.min(Math.max(0, +$('from').value || 0), Math.max(0, songBuf.duration-1)));
@@ -269,7 +274,7 @@ function play(t0, pace, total) {                // t0 = count-in start
     [...BARS].forEach((c,i) => { const s = t0+pace+i*4*b, [r,...up] = CH[c];
       for (const k of [0,2]) { tone(out, s+k*b, hz(r), b*1.6, .2, 'triangle'); for (const n of up) tone(out, s+(k+1)*b, hz(n), b*.8, .06, 'triangle') } });
   }
-  out.gain.setValueAtTime(.8, t0+total-.2); out.gain.linearRampToValueAtTime(0, t0+total+1);
+  out.gain.setValueAtTime(out.level, t0+total-.2); out.gain.linearRampToValueAtTime(0, t0+total+1);
   return out;
 }
 
@@ -316,7 +321,7 @@ $('go').onclick = async () => {
   const live = stream?.getVideoTracks()[0]?.readyState === 'live';
   $('go').disabled = true;
   try {
-    ac ||= new AudioContext(); await ac.resume();
+    loud(); ac ||= new AudioContext(); await ac.resume();
     if (!live) { await camera(); ui('ready') } else shoot();
   } catch (e) { $('msg').textContent = camError(e) }
   $('go').disabled = false;
@@ -353,7 +358,7 @@ function halt(fade = .15) {
   if (!run) return;
   clearInterval(run.id);
   const g = run.out, t = ac.currentTime;
-  g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(.8, t); g.gain.linearRampToValueAtTime(0, t+fade);
+  g.gain.cancelScheduledValues(t); g.gain.setValueAtTime(g.level, t); g.gain.linearRampToValueAtTime(0, t+fade);
   setTimeout(() => g.disconnect(), fade*1000+100);
   run = null; clearBooth();
 }
